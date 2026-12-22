@@ -51,11 +51,11 @@ def verifyReleaseSigningTask = tasks.register('verifyReleaseSigning') {
     }
 }
 
-// Android Gradle Plugin creates bundleRelease after this build file is evaluated.
+// Android Gradle Plugin creates assembleRelease and bundleRelease after this build file is evaluated.
 // configureEach safely wires both existing and future matching tasks without making
 // non-signing tasks such as processReleaseMainManifest fail during RC validation.
 tasks.configureEach { task ->
-    if (task.name == 'bundleRelease') {
+    if (task.name in ['assembleRelease', 'bundleRelease']) {
         task.dependsOn verifyReleaseSigningTask
     }
 }
