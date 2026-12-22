@@ -52,8 +52,20 @@ jobs:
       - name: Verify release identity
         run: |
           grep -q 'applicationId "com.buildr.layout"' android/app/build.gradle
-          grep -q 'versionCode 1' android/app/build.gradle
-          grep -q 'versionName "1.0.0"' android/app/build.gradle
+          grep -q 'versionCode 5' android/app/build.gradle
+          grep -q 'versionName "1.0.3"' android/app/build.gradle
+      - name: Verify historical approved gold Layout artwork and launcher routing
+        run: |
+          set -eu
+          printf '%s\n' \
+            '6ab46e62529341f6803110024ca4447d217bac9f32b3cb470a3df8e14a527f94  public/app-icon-512.png' \
+            '6ab46e62529341f6803110024ca4447d217bac9f32b3cb470a3df8e14a527f94  android/app/src/main/res/drawable-nodpi/ic_launcher_art.png' \
+            '70fdfc24376fae6d323f7f9a20ba7ee38dd3a4fdd1e40650f3eeff80e1da9abe  public/app-icon.png' | sha256sum -c -
+          grep -q 'android:icon="@mipmap/ic_launcher_approved"' android/app/src/main/AndroidManifest.xml
+          grep -q 'android:roundIcon="@mipmap/ic_launcher_approved_round"' android/app/src/main/AndroidManifest.xml
+          test ! -e android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
+          grep -q '@drawable/ic_launcher_art' android/app/src/main/res/drawable/ic_launcher_foreground.xml
+          grep -q '@drawable/ic_launcher_art' android/app/src/main/res/drawable/ic_launcher_full.xml
       - name: Verify companion-app source permissions
         run: |
           if grep -Eq 'ACCESS_(FINE|COARSE|BACKGROUND)_LOCATION|FOREGROUND_SERVICE_LOCATION' android/app/src/main/AndroidManifest.xml; then
@@ -127,22 +139,25 @@ jobs:
           TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
           "$TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee layout-apksigner-verify.txt
           "$TOOLS/aapt" dump badging "$APK" > layout-apk-badging.txt
-          grep -F "package: name='com.buildr.layout' versionCode='1' versionName='1.0.0'" layout-apk-badging.txt
+          grep -F "package: name='com.buildr.layout' versionCode='5' versionName='1.0.3'" layout-apk-badging.txt
           APK_CERT=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' layout-apksigner-verify.txt | tr '[:upper:]' '[:lower:]')
           AAB_CERT=$(keytool -printcert -jarfile "$AAB" | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
           test -n "$APK_CERT" && test "$APK_CERT" = "$AAB_CERT"
+          test "$APK_CERT" = "fede4017814a58dddf73c8f2c6e154fb868841747f6e7101914f7487bb70356a"
+          unzip -p "$APK" assets/public/app-icon-512.png | sha256sum | grep -q "^6ab46e62529341f6803110024ca4447d217bac9f32b3cb470a3df8e14a527f94 "
+          unzip -p "$APK" assets/public/app-icon.png | sha256sum | grep -q "^70fdfc24376fae6d323f7f9a20ba7ee38dd3a4fdd1e40650f3eeff80e1da9abe "
       - name: Record release metadata
         run: |
-          cp android/app/build/outputs/bundle/release/app-release.aab Layout-1.0.0-rc.aab
-          cp android/app/build/outputs/apk/release/app-release.apk Layout-1.0.0-rc.apk
-          sha256sum Layout-1.0.0-rc.aab Layout-1.0.0-rc.apk > layout-release.sha256
+          cp android/app/build/outputs/bundle/release/app-release.aab Layout-1.0.3-rc.aab
+          cp android/app/build/outputs/apk/release/app-release.apk Layout-1.0.3-rc.apk
+          sha256sum Layout-1.0.3-rc.aab Layout-1.0.3-rc.apk > layout-release.sha256
           grep -E 'applicationId|versionCode|versionName' android/app/build.gradle > layout-release-version.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: layout-1.0.0-release-candidate
+          name: layout-1.0.3-release-candidate
           path: |
-            Layout-1.0.0-rc.aab
-            Layout-1.0.0-rc.apk
+            Layout-1.0.3-rc.aab
+            Layout-1.0.3-rc.apk
             layout-release.sha256
             layout-release-version.txt
             layout-jarsigner-verify.txt
