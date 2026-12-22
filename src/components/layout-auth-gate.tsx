@@ -2,6 +2,8 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
+import { Capacitor } from "@capacitor/core";
+import { canCompleteRecovery, resolveAccountFlow, type AccountFlow } from "@/lib/account-flow";
 import {
   ArrowDownRight,
   ArrowRight,
@@ -140,34 +142,37 @@ function PlanShowcase() {
 
 export default function LayoutAuthGate() {
   const [session, setSession] = useState<Session | null>(null);
-  const [checking, setChecking] = useState(true);
+  const [checking, setChecking] = useState(() => isSupabaseConfigured());
+  const [accountFlow, setAccountFlow] = useState<AccountFlow | null>(null);
   const [mode, setMode] = useState<AccountMode>("signup");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase) {
-      setChecking(false);
-      return;
-    }
-
+    if (!supabase) return;
+    const flow = resolveAccountFlow(window.location.origin, Capacitor.isNativePlatform(), process.env.NEXT_PUBLIC_AUTH_REDIRECT_URL);
     let mounted = true;
     void supabase.auth.getSession().then(({ data }: { data: { session: Session | null } }) => {
       if (!mounted) return;
       setSession(data.session);
+      setAccountFlow(flow);
       setChecking(false);
     });
 
     const { data: listener } = supabase.auth.onAuthStateChange(
       (event: AuthChangeEvent, nextSession: Session | null) => {
         if (!mounted) return;
-        if (event === "PASSWORD_RECOVERY") {
+        if (event === "PASSWORD_RECOVERY" && nextSession && flow.inPlace) {
           setMode("recovery");
           setMessage("Choose a new password for your Buildr account.");
+        } else if (event === "SIGNED_OUT") {
+          setMode("signin");
         }
+        setAccountFlow(flow);
         setSession(nextSession);
         setChecking(false);
       },
@@ -191,9 +196,21 @@ export default function LayoutAuthGate() {
     setMessage("");
     try {
       if (mode === "recovery") {
+        if (!canCompleteRecovery(mode, accountFlow, Boolean(session))) {
+          throw new Error("Open a valid password recovery email before choosing a new password.");
+        }
+        if (password.length < 8 || password !== confirmPassword) {
+          throw new Error("Use at least eight characters and make sure both passwords match.");
+        }
         const { error } = await supabase.auth.updateUser({ password });
         if (error) throw error;
         setPassword("");
+        setConfirmPassword("");
+        const { error: signOutError } = await supabase.auth.signOut({ scope: "local" });
+        if (signOutError) {
+          setMessage("Password updated. Close and reopen Layout to sign in again.");
+          return;
+        }
         setMode("signin");
         setMessage("Password updated. Sign in with your new password.");
         setSession(null);
@@ -201,17 +218,19 @@ export default function LayoutAuthGate() {
       }
 
       if (mode === "signup") {
-        const redirectTo = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+        if (!accountFlow?.inPlace) {
+          throw new Error("Create your account in Buildr first, then return here to sign in.");
+        }
         const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
-          options: { emailRedirectTo: redirectTo },
+          options: { emailRedirectTo: accountFlow.callbackUrl },
         });
         if (error) throw error;
         if (data.session) {
           setSession(data.session);
         } else {
-          setMessage("Check your email to confirm your account. The confirmation link will bring you back to Layout.");
+          setMessage("Check your email to confirm your account. Open the confirmation link in the same browser to return to Layout.");
         }
         return;
       }
@@ -231,7 +250,7 @@ export default function LayoutAuthGate() {
 
   async function sendPasswordReset() {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase) return;
+    if (!supabase || !accountFlow?.inPlace) return;
     if (!email.trim()) {
       setMessage("Enter your email address first.");
       return;
@@ -239,11 +258,35 @@ export default function LayoutAuthGate() {
 
     setBusy(true);
     setMessage("");
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: window.location.origin,
-    });
-    setMessage(error?.message || "Password reset email sent. Open the link to choose a new password.");
-    setBusy(false);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: accountFlow.callbackUrl,
+      });
+      setMessage(error?.message || "Password reset email sent. Open the link in the same browser to choose a new password.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not send the reset email. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelRecovery() {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    setBusy(true);
+    try {
+      const { error } = await supabase.auth.signOut({ scope: "local" });
+      if (error) throw error;
+      setSession(null);
+      setPassword("");
+      setConfirmPassword("");
+      setMode("signin");
+      setMessage("");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not leave account recovery. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (checking) {
@@ -346,8 +389,13 @@ export default function LayoutAuthGate() {
               </p>
             ) : (
               <>
-                <form className="mt-7 grid gap-4" onSubmit={submit}>
-                  <label className="grid gap-2 text-sm font-bold text-[#273d32]">
+                {creating && accountFlow && !accountFlow.inPlace ? (
+                  <div className="mt-7 grid gap-4">
+                    <p className="text-sm leading-6 text-[#617168]">Create your account securely in the Buildr website, confirm your email there, then return to Layout to sign in.</p>
+                    <a className="flex h-12 items-center justify-center gap-2 rounded-xl bg-[#183d32] px-4 font-bold text-white transition hover:bg-[#245343]" href={accountFlow.signupPage}>Create my account on Buildr <ArrowRight size={17} aria-hidden="true" /></a>
+                  </div>
+                ) : <form className="mt-7 grid gap-4" onSubmit={submit}>
+                  {!recovering && <label className="grid gap-2 text-sm font-bold text-[#273d32]">
                     Email
                     <input
                       className="h-12 rounded-xl border border-[#ccd6d1] bg-white px-3 font-normal outline-none transition focus:border-[#c59a52] focus:ring-4 focus:ring-[#c59a52]/15"
@@ -358,9 +406,9 @@ export default function LayoutAuthGate() {
                       value={email}
                       onChange={(event) => setEmail(event.target.value)}
                     />
-                  </label>
+                  </label>}
                   <label className="grid gap-2 text-sm font-bold text-[#273d32]">
-                    Password
+                    {recovering ? "New password" : "Password"}
                     <input
                       className="h-12 rounded-xl border border-[#ccd6d1] bg-white px-3 font-normal outline-none transition focus:border-[#c59a52] focus:ring-4 focus:ring-[#c59a52]/15"
                       type="password"
@@ -372,6 +420,11 @@ export default function LayoutAuthGate() {
                     />
                     {creating && <span className="text-xs font-normal text-[#738078]">Use at least 8 characters.</span>}
                   </label>
+
+                  {recovering && <label className="grid gap-2 text-sm font-bold text-[#273d32]">
+                    Confirm new password
+                    <input className="h-12 rounded-xl border border-[#ccd6d1] bg-white px-3 font-normal outline-none transition focus:border-[#c59a52] focus:ring-4 focus:ring-[#c59a52]/15" type="password" minLength={8} autoComplete="new-password" required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} />
+                  </label>}
 
                   {message && (
                     <p role="status" className="rounded-xl border border-[#eadcbf] bg-[#fbf7ee] p-3 text-sm leading-5 text-[#5e4a25]">
@@ -393,7 +446,7 @@ export default function LayoutAuthGate() {
                           : "Sign in"}
                     {!busy && !recovering && <ArrowRight size={17} aria-hidden="true" />}
                   </button>
-                </form>
+                </form>}
 
                 {!recovering && (
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm">
@@ -406,16 +459,18 @@ export default function LayoutAuthGate() {
                         <button className="font-semibold text-[#426255] underline-offset-4 hover:underline" type="button" onClick={() => { setMode("signup"); setMessage(""); }}>
                           Create an account
                         </button>
-                        <button className="font-semibold text-[#426255] underline-offset-4 hover:underline" type="button" onClick={() => { setMode("recovery"); setMessage(""); }}>
-                          Forgot password?
-                        </button>
+                        {accountFlow?.inPlace ? (
+                          <button className="font-semibold text-[#426255] underline-offset-4 hover:underline" type="button" disabled={busy} onClick={() => void sendPasswordReset()}>Forgot password?</button>
+                        ) : accountFlow && (
+                          <a className="font-semibold text-[#426255] underline-offset-4 hover:underline" href={accountFlow.resetPage}>Reset password on Buildr</a>
+                        )}
                       </>
                     )}
                   </div>
                 )}
 
                 {recovering && (
-                  <button className="mt-4 text-sm font-semibold text-[#426255] underline-offset-4 hover:underline" type="button" onClick={() => { setMode("signin"); setMessage(""); }}>
+                  <button className="mt-4 text-sm font-semibold text-[#426255] underline-offset-4 hover:underline" type="button" disabled={busy} onClick={() => void cancelRecovery()}>
                     Back to sign in
                   </button>
                 )}
