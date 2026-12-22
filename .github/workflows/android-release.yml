@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  signed-aab:
+  signed-android:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -106,7 +106,7 @@ jobs:
         run: |
           test -n "$ANDROID_KEYSTORE_BASE64"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/layout-release.jks"
-      - name: Build signed release bundle
+      - name: Build signed release APK and bundle
         env:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/layout-release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -114,24 +114,39 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew clean bundleRelease
+          ./gradlew clean assembleRelease bundleRelease
         working-directory: android
       - name: Verify AAB signature integrity
         run: |
           jarsigner -verify -verbose -certs android/app/build/outputs/bundle/release/app-release.aab | tee layout-jarsigner-verify.txt
           grep -q 'jar verified.' layout-jarsigner-verify.txt
-      - name: Record bundle metadata
+      - name: Verify APK signature and release identity
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          AAB=android/app/build/outputs/bundle/release/app-release.aab
+          TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
+          "$TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee layout-apksigner-verify.txt
+          "$TOOLS/aapt" dump badging "$APK" > layout-apk-badging.txt
+          grep -F "package: name='com.buildr.layout' versionCode='1' versionName='1.0.0'" layout-apk-badging.txt
+          APK_CERT=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' layout-apksigner-verify.txt | tr '[:upper:]' '[:lower:]')
+          AAB_CERT=$(keytool -printcert -jarfile "$AAB" | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          test -n "$APK_CERT" && test "$APK_CERT" = "$AAB_CERT"
+      - name: Record release metadata
         run: |
           cp android/app/build/outputs/bundle/release/app-release.aab Layout-1.0.0-rc.aab
-          sha256sum Layout-1.0.0-rc.aab > layout-release.sha256
+          cp android/app/build/outputs/apk/release/app-release.apk Layout-1.0.0-rc.apk
+          sha256sum Layout-1.0.0-rc.aab Layout-1.0.0-rc.apk > layout-release.sha256
           grep -E 'applicationId|versionCode|versionName' android/app/build.gradle > layout-release-version.txt
       - uses: actions/upload-artifact@v4
         with:
           name: layout-1.0.0-release-candidate
           path: |
             Layout-1.0.0-rc.aab
+            Layout-1.0.0-rc.apk
             layout-release.sha256
             layout-release-version.txt
             layout-jarsigner-verify.txt
+            layout-apksigner-verify.txt
+            layout-apk-badging.txt
           if-no-files-found: error
           retention-days: 14
